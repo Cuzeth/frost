@@ -249,9 +249,8 @@ data types, and UserDefaults access for Frost's own settings.
   watchdog (escape hatch #1), the global lock-hotkey monitor, and the
   Accessibility-trust observer.
 - `frost/FrostAppIntents.swift`: the Lock Input App Intent and App Shortcut.
-- `scripts/publish.sh`: DMG packaging and appcast generation.
-- `scripts/release.sh`: end-to-end release — DMG + appcast via publish.sh,
-  GitHub Release upload, appcast publish to the update host.
+- `scripts/publish-release.sh`: end-to-end release — DMG + signed appcast,
+  GitHub Release upload, appcast publish to the update host, Homebrew cask.
 
 ## Signing & secrets
 
@@ -291,16 +290,16 @@ Important project settings:
 Releases are cut with:
 
 ```sh
-scripts/release.sh /path/to/frost.app
+scripts/publish-release.sh
 ```
 
-from an already exported, signed, notarized, and stapled `frost.app`. See
+from an already signed, notarized, and stapled `Frost.app` exported to
+`~/Developer/exports`. See
 `RELEASING.md` for the full procedure, including one-time setup.
 
-`release.sh`:
+`publish-release.sh`:
 
-1. Builds `dist/Frost-<version>.dmg` and the EdDSA-signed `dist/appcast.xml`
-   (via `scripts/publish.sh`).
+1. Builds `dist/Frost-<version>.dmg` and the EdDSA-signed `dist/appcast.xml`.
 2. Creates the GitHub Release `v<version>` and uploads the DMG there.
 3. Uploads the appcast to the update bucket as `frost/appcast.xml`, then reads
    it back through `https://updates.abdeen.industries/frost/appcast.xml`, which
@@ -310,10 +309,6 @@ from an already exported, signed, notarized, and stapled `frost.app`. See
 The DMG lives on GitHub Releases; only the appcast lives on the update
 host. The appcast's enclosure URL points at the GitHub asset and must stay
 absolute, because Sparkle would resolve a relative one against the bucket.
-
-`scripts/publish.sh` is the lower-level DMG/appcast builder that
-`release.sh` drives. Running it standalone is for dry runs and legacy
-flows, not the release procedure.
 
 Release notes for both the GitHub release and the in-app Sparkle update dialog
 come from the matching [`CHANGELOG.md`](CHANGELOG.md) section (extracted by

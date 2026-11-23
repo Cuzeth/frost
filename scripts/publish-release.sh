@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 #
-# release.sh — cut a Frost release end-to-end from an already-notarized app.
+# publish-release.sh — cut a Frost release end-to-end from an already-notarized
+# app.
 #
 # Run this LOCALLY after you have archived, Developer ID-signed, NOTARIZED, and
-# STAPLED frost.app in Xcode and exported it. It does the repeatable parts:
+# STAPLED Frost.app in Xcode and exported it to ~/Developer/exports, where this
+# script takes it from. It does the repeatable parts:
 #
 #   1. Build the DMG and EdDSA-sign the Sparkle appcast (private key read from
 #      your login Keychain — it never leaves this machine).
@@ -25,8 +27,8 @@
 # abdeen.dev site, reads GitHub at load time, and is not touched here.
 #
 # Usage:
-#   scripts/release.sh /path/to/frost.app                 # build, release, upload
-#   UPLOAD=0 scripts/release.sh /path/to/frost.app        # build + release, leave appcast in dist/
+#   scripts/publish-release.sh                 # build, release, upload
+#   UPLOAD=0 scripts/publish-release.sh        # build + release, leave appcast in dist/
 #
 # Environment (values from the bucket's Credentials tab; the first three are
 # required unless UPLOAD=0):
@@ -38,40 +40,37 @@
 #   TAP_REMOTE                  The Homebrew tap holding Casks/frost.rb
 #                               (default: git@github.com:abdeen-labs/homebrew-tap.git).
 #                               Pushed to only when the appcast is uploaded.
+#   SPARKLE_BIN                 Dir containing generate_appcast (auto-discovered
+#                               otherwise).
 #
-# Prereqs: gh (authenticated), the Sparkle tools publish.sh discovers, and
-# curl 7.76 or later for --aws-sigv4 and --fail-with-body (macOS ships one).
+# Prereqs: gh (authenticated), Sparkle's tools (found in Xcode's DerivedData),
+# and curl 7.76 or later for --aws-sigv4 and --fail-with-body (macOS ships one).
 
 set -euo pipefail
 
-# publish.sh honors SKIP_NOTARIZATION_CHECK=1 for local dry runs. A real
-# release must never inherit it: an un-notarized DMG would be EdDSA-signed,
-# published, and then blocked by Gatekeeper on every user's machine.
-if [ "${SKIP_NOTARIZATION_CHECK:-0}" = "1" ]; then
-  echo "error: SKIP_NOTARIZATION_CHECK is set. Refusing to cut a release" >&2
-  echo "without the notarization/stapling gate. Unset it and retry;" >&2
-  echo "the flag is only for direct scripts/publish.sh dry runs." >&2
-  exit 1
-fi
-
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_SLUG="${REPO_SLUG:-abdeen-labs/frost}"
-APP_PATH="${APP_PATH:-${1:-$REPO_ROOT/build/export/frost.app}}"
+EXPORTS_DIR="$HOME/Developer/exports"
+APP_PATH="$EXPORTS_DIR/Frost.app"
 TAP_REMOTE="${TAP_REMOTE:-git@github.com:abdeen-labs/homebrew-tap.git}"
+DIST_DIR="$REPO_ROOT/dist"
 
 if [ ! -d "$APP_PATH" ]; then
-  echo "error: notarized frost.app not found at: $APP_PATH" >&2
-  echo "Export a Developer ID-signed, notarized, stapled app from Xcode first," >&2
-  echo "then: scripts/release.sh /path/to/frost.app" >&2
+  echo "error: no Frost.app in $EXPORTS_DIR. Export a Developer ID-signed," >&2
+  echo "notarized, stapled app there from Xcode first." >&2
   exit 1
 fi
+
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
 
 # --- Version + tag ----------------------------------------------------------
 PLIST="$APP_PATH/Contents/Info.plist"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
+BUILD_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
 TAG="v$VERSION"
-DMG="$REPO_ROOT/dist/Frost-$VERSION.dmg"
-APPCAST="$REPO_ROOT/dist/appcast.xml"
+DMG="$DIST_DIR/Frost-$VERSION.dmg"
+APPCAST="$DIST_DIR/appcast.xml"
 
 echo "Releasing Frost $VERSION (tag $TAG) to $REPO_SLUG"
 
@@ -159,17 +158,171 @@ if [ "${UPLOAD:-1}" = "1" ]; then
   fi
 fi
 
+# --- Verify the app is notarized + stapled ----------------------------------
+# The contract is an already-signed, notarized, stapled app. A mis-exported
+# build would otherwise ship and hit Gatekeeper on every user's machine.
+echo "Validating notarization/stapling of $APP_PATH..."
+if ! xcrun stapler validate "$APP_PATH"; then
+  echo "error: $APP_PATH has no valid notarization staple." >&2
+  echo "Notarize + staple in Xcode first (Distribute -> Developer ID)." >&2
+  exit 1
+fi
+if ! spctl --assess --type exec -v "$APP_PATH"; then
+  echo "error: Gatekeeper assessment failed for $APP_PATH." >&2
+  exit 1
+fi
+
+# --- Locate Sparkle's generate_appcast -------------------------------------
+# The path under DerivedData contains a per-project hash, so discover it rather
+# than hardcoding. Search is scoped to this user's DerivedData only.
+find_sparkle_bin() {
+  if [ -n "${SPARKLE_BIN:-}" ] && [ -x "$SPARKLE_BIN/generate_appcast" ]; then
+    echo "$SPARKLE_BIN"
+    return 0
+  fi
+  local derived="$HOME/Library/Developer/Xcode/DerivedData"
+  local hit
+  # Multiple Frost-* DerivedData dirs can hold different Sparkle versions;
+  # prefer the most recently built one instead of whichever find lists first.
+  # -path is case-sensitive; the bracket covers dirs from before the project
+  # was renamed from frost to Frost.
+  hit="$(/usr/bin/find "$derived" -type f \
+        -path "$derived/[Ff]rost-*/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast" 2>/dev/null \
+        -print0 | xargs -0 ls -t 2>/dev/null | head -n 1)"
+  if [ -n "$hit" ]; then
+    dirname "$hit"
+    return 0
+  fi
+  return 1
+}
+
+SPARKLE_BIN="$(find_sparkle_bin || true)"
+if [ -z "${SPARKLE_BIN:-}" ] || [ ! -x "$SPARKLE_BIN/generate_appcast" ]; then
+  echo "error: could not find Sparkle's generate_appcast." >&2
+  echo "Set SPARKLE_BIN to the dir containing it, e.g.:" >&2
+  echo "  export SPARKLE_BIN=~/Library/Developer/Xcode/DerivedData/Frost-*/SourcePackages/artifacts/sparkle/Sparkle/bin" >&2
+  exit 1
+fi
+echo "Using Sparkle tools: $SPARKLE_BIN"
+
+# --- Verify the Keychain signing key matches the app's public key -----------
+# generate_appcast signs with whatever EdDSA key the login Keychain holds. If
+# that key was ever regenerated, it would sign happily — and every existing
+# install would silently fail to verify updates against the SUPublicEDKey it
+# shipped with. Fail before signing anything.
+if [ -x "$SPARKLE_BIN/generate_keys" ]; then
+  KEYCHAIN_PUBLIC_KEY="$("$SPARKLE_BIN/generate_keys" -p)"
+  APP_PUBLIC_KEY="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$PLIST")"
+  if [ "$KEYCHAIN_PUBLIC_KEY" != "$APP_PUBLIC_KEY" ]; then
+    echo "error: the Keychain's Sparkle public key does not match the app's" >&2
+    echo "SUPublicEDKey:" >&2
+    echo "  Keychain: $KEYCHAIN_PUBLIC_KEY" >&2
+    echo "  App:      $APP_PUBLIC_KEY" >&2
+    echo "Signing with this key would break updates for every existing install." >&2
+    echo "Restore the original private key before publishing (see RELEASING.md)." >&2
+    exit 1
+  fi
+  echo "Sparkle signing key matches the app's SUPublicEDKey."
+else
+  echo "warning: generate_keys not found next to generate_appcast;" >&2
+  echo "skipping the signing-key match check." >&2
+fi
+
 # --- 1. DMG + signed appcast pointing at the GitHub asset -------------------
-export DOWNLOAD_URL_PREFIX="https://github.com/$REPO_SLUG/releases/download/$TAG/"
-"$REPO_ROOT/scripts/publish.sh" "$APP_PATH"
+echo "Packaging Frost $VERSION (build $BUILD_VERSION)"
+mkdir -p "$DIST_DIR"
+STAGING="$WORK_DIR/staging"
+APPCAST_INPUT="$WORK_DIR/appcast-input"
+mkdir "$STAGING" "$APPCAST_INPUT"
+
+cp -R "$APP_PATH" "$STAGING/"
+ln -s /Applications "$STAGING/Applications"
+
+rm -f "$DMG"
+hdiutil create \
+  -volname "Frost $VERSION" \
+  -srcfolder "$STAGING" \
+  -fs HFS+ \
+  -format UDZO \
+  -ov \
+  "$DMG"
+echo "Built DMG: $DMG"
+
+# generate_appcast signs every archive it sees, so feed it a clean staging dir
+# containing only this release's DMG. That keeps stray/aborted files in dist/
+# out of the public appcast.
+cp -p "$DMG" "$APPCAST_INPUT/"
+
+# Drop any existing item for THIS marketing version before regenerating.
+#
+# generate_appcast deliberately merges into the -o file and keeps items whose
+# archives are absent — that is what preserves the release history other
+# versions need, so we must not regenerate from scratch. But it keys items on
+# CFBundleVersion, while the DMG filename (and therefore the enclosure URL)
+# is keyed on CFBundleShortVersionString. Re-exporting the same marketing
+# version with a bumped build — a re-notarization, a fixed export — therefore
+# appends a SECOND item pointing at the SAME enclosure URL with a different
+# length and edSignature. Only one can match the uploaded asset; the other can
+# never verify, and it still consumes one of the --maximum-versions slots,
+# silently pushing a genuinely older release out of the feed.
+#
+# Pruning by shortVersionString makes re-publishing a version idempotent:
+# generate_appcast re-adds it below from the DMG we just signed, with the
+# correct length and signature. History for every OTHER version is untouched.
+if [ -f "$APPCAST" ]; then
+  PRUNED="$WORK_DIR/appcast-pruned.xml"
+  if awk -v ver="$VERSION" '
+      /<item>/ { buf = $0 "\n"; in_item = 1; drop = 0; next }
+      in_item {
+        buf = buf $0 "\n"
+        if (index($0, "<sparkle:shortVersionString>" ver "</sparkle:shortVersionString>")) drop = 1
+        if (index($0, "</item>")) {
+          if (!drop) printf "%s", buf; else dropped++
+          in_item = 0; buf = ""
+        }
+        next
+      }
+      { print }
+      END { if (dropped) print "pruned " dropped " stale item(s)" > "/dev/stderr" }
+    ' "$APPCAST" >"$PRUNED"; then
+    if ! cmp -s "$APPCAST" "$PRUNED"; then
+      echo "Replacing the existing appcast item(s) for $VERSION."
+      # generate_appcast reads and rewrites the -o path, so prune in place there.
+      cp "$PRUNED" "$APPCAST"
+    fi
+  else
+    echo "warning: could not prune $APPCAST; leaving it as-is." >&2
+  fi
+fi
+
+# Attach this version's CHANGELOG.md section as release notes. generate_appcast
+# picks up a notes file whose name matches the archive (minus extension), so
+# name it to match the DMG; --embed-release-notes renders the Markdown inline
+# into the item's <description>. The GitHub release below uses the same text —
+# one source, so the update dialog and GitHub agree.
+NOTES_MD="$APPCAST_INPUT/Frost-$VERSION.md"
+if "$REPO_ROOT/scripts/changelog.sh" "$VERSION" >"$NOTES_MD" 2>/dev/null; then
+  echo "Attached release notes for $VERSION from CHANGELOG.md."
+else
+  rm -f "$NOTES_MD"
+  echo "warning: no CHANGELOG.md section for $VERSION;" >&2
+  echo "the appcast item will ship without release notes." >&2
+fi
+
+# The appcast's <enclosure url> points at the GitHub Releases asset for the
+# tag created below: only the appcast is served from the update host.
+"$SPARKLE_BIN/generate_appcast" \
+  --embed-release-notes \
+  --download-url-prefix "https://github.com/$REPO_SLUG/releases/download/$TAG/" \
+  -o "$APPCAST" \
+  "$APPCAST_INPUT"
 
 # --- 2. GitHub Release (uploads the DMG) ------------------------------------
 # Prefer the curated CHANGELOG.md section (the same notes Sparkle embeds in the
 # appcast). Fall back to GitHub's auto-generated notes if this version has no
 # changelog entry yet, so a forgotten changelog never blocks a release.
 echo "Creating GitHub release ${TAG}..."
-NOTES_FILE="$(mktemp)"
-trap 'rm -f "$NOTES_FILE"' EXIT
+NOTES_FILE="$WORK_DIR/release-notes.md"
 if "$REPO_ROOT/scripts/changelog.sh" "$VERSION" >"$NOTES_FILE" 2>/dev/null; then
   echo "Using CHANGELOG.md notes for $VERSION."
   gh release create "$TAG" "$DMG" \
@@ -231,15 +384,14 @@ fi
 # installs through Homebrew start on this release. It moves only once the
 # appcast is out, so Homebrew and Sparkle agree on the newest version.
 if [ "${UPLOAD:-1}" = "1" ]; then
-  TAP_DIR="$(mktemp -d)"
-  trap 'rm -f "$NOTES_FILE"; rm -rf "$TAP_DIR"' EXIT
+  TAP_DIR="$WORK_DIR/tap"
   CASK_FAILED="error: the release and appcast are out, but the Homebrew cask wasn't
 updated. Set version \"$VERSION\" and its sha256 in Casks/frost.rb in $TAP_REMOTE by hand."
-  if ! git clone --quiet --depth 1 "$TAP_REMOTE" "$TAP_DIR/tap"; then
+  if ! git clone --quiet --depth 1 "$TAP_REMOTE" "$TAP_DIR"; then
     echo "$CASK_FAILED" >&2
     exit 1
   fi
-  CASK="$TAP_DIR/tap/Casks/frost.rb"
+  CASK="$TAP_DIR/Casks/frost.rb"
   SHA256="$(shasum -a 256 "$DMG" | cut -d ' ' -f 1)"
   if [ ! -f "$CASK" ]; then
     echo "$CASK_FAILED" >&2
@@ -253,10 +405,10 @@ updated. Set version \"$VERSION\" and its sha256 in Casks/frost.rb in $TAP_REMOT
     echo "$CASK_FAILED" >&2
     exit 1
   fi
-  if git -C "$TAP_DIR/tap" diff --quiet; then
+  if git -C "$TAP_DIR" diff --quiet; then
     echo "The Homebrew cask is already at $VERSION."
-  elif ! git -C "$TAP_DIR/tap" commit --quiet --all --message "Frost $VERSION" ||
-    ! git -C "$TAP_DIR/tap" push --quiet origin HEAD; then
+  elif ! git -C "$TAP_DIR" commit --quiet --all --message "Frost $VERSION" ||
+    ! git -C "$TAP_DIR" push --quiet origin HEAD; then
     echo "$CASK_FAILED" >&2
     exit 1
   else

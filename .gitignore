@@ -74,7 +74,7 @@ sparkle_priv*
 *.cer
 *.certSigningRequest
 
-# Release output produced by scripts/publish.sh
+# Release output produced by scripts/publish-release.sh
 dist/
 *.dmg
 *.zip

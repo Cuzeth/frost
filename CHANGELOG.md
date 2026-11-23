@@ -5,8 +5,8 @@ All notable changes to Frost are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-At release time, `scripts/release.sh` and `scripts/publish.sh` read the section
-for the version being shipped and use it verbatim as both the GitHub release
+At release time, `scripts/publish-release.sh` reads the section
+for the version being shipped and uses it verbatim as both the GitHub release
 notes and the Sparkle update description — so keep entries user-facing and write
 them for someone deciding whether to install the update.
 

@@ -40,7 +40,7 @@ by hand from the download page.
 3. **Sparkle EdDSA key** in your login Keychain. Confirm it matches the app:
    `generate_keys -p` must print `V8xkC2BQlZG91vsCTw7ACPjL1dbRlBKo+ftb9ymNbdM=`.
    If it prints anything else, **stop** — signing with the wrong key breaks
-   updates for every installed copy. (`publish.sh` also enforces this match
+   updates for every installed copy. (`publish-release.sh` also enforces this match
    automatically before signing, along with `stapler validate` and a
    Gatekeeper `spctl` assessment of the exported app.)
 4. **`gh auth login`**, and the bucket credentials in the environment you
@@ -52,7 +52,7 @@ by hand from the download page.
    export UPDATES_ENDPOINT=…           # ENDPOINT
    export UPDATES_REGION=…             # REGION
    ```
-   `release.sh` falls back to `https://t3.storageapi.dev` and `auto` for the last
+   `publish-release.sh` falls back to `https://t3.storageapi.dev` and `auto` for the last
    two, but the manual upload below uses all five.
    No other checkout is needed; the release script uploads the appcast itself.
 5. **Appcast route**: `updates.abdeen.industries/frost/appcast.xml` (`SUFeedURL`)
@@ -81,12 +81,12 @@ by hand from the download page.
    - `CURRENT_PROJECT_VERSION` → e.g. `2`
 3. **Push** `main` so the tag will reference a real remote commit.
 4. **Archive → Distribute → Developer ID** in Xcode: sign, notarize, staple,
-   export `frost.app`.
+   export `Frost.app` to `~/Developer/exports`.
 5. **Run the release script** (builds the DMG, signs the appcast, creates the
    GitHub release, and uploads the appcast to the update host), with the
    `UPDATES_*` variables from setup step 4 exported:
    ```sh
-   scripts/release.sh /path/to/frost.app
+   scripts/publish-release.sh
    ```
    It checks for the bucket credentials before building anything, so a missing
    one never leaves a release half-cut. Add `UPLOAD=0` to build + create the
@@ -112,12 +112,12 @@ by hand from the download page.
    *Check for Updates…* — and that the update dialog now shows the release notes
    from the changelog.
 
-## What `release.sh` does
+## What `publish-release.sh` does
 
 Tag is `v$MARKETING_VERSION`. It refuses to overwrite an existing release, and
-refuses to start without the bucket credentials unless `UPLOAD=0`. It sets
-`DOWNLOAD_URL_PREFIX` to the GitHub asset URL and calls `publish.sh` (DMG +
-`generate_appcast`), then `gh release create … <dmg>`, then PUTs the appcast to
+refuses to start without the bucket credentials unless `UPLOAD=0`. It builds
+the DMG and runs `generate_appcast` with the GitHub asset URL as the download
+prefix, then `gh release create … <dmg>`, then PUTs the appcast to
 the bucket as `frost/appcast.xml` (curl signs the request with SigV4) and reads
 it back through `updates.abdeen.industries`, reporting success only once the
 public feed serves exactly that file. Last, it sets `version` and `sha256` in
@@ -129,9 +129,9 @@ whole time.
 
 Release notes for **both** the GitHub release and the appcast's `<description>`
 come from the matching `CHANGELOG.md` section, extracted by `scripts/changelog.sh`:
-`release.sh` passes it to `gh release create --notes-file`, and `publish.sh`
+`publish-release.sh` passes it to `gh release create --notes-file`, and
 writes it next to the DMG as `Frost-<version>.md` so `generate_appcast
 --embed-release-notes` renders it into the appcast. If the version has no
 changelog section yet, the GitHub release falls back to `--generate-notes` and
-the appcast item ships without notes (both scripts print a warning) — so a
+the appcast item ships without notes (the script prints a warning for each) — so a
 forgotten changelog degrades gracefully instead of blocking the release.
