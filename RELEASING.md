@@ -65,6 +65,8 @@ by hand from the download page.
    ships with the abdeen.dev site.
 7. **Push access to the tap** over SSH:
    `git@github.com:abdeen-labs/homebrew-tap.git`.
+8. **dmgbuild**, which makes the DMG, at `~/.venvs/tools/bin/dmgbuild`
+   (`~/.venvs/tools/bin/python -m pip install dmgbuild`), or set `DMGBUILD`.
 
 ## Cutting a release
 
@@ -116,7 +118,10 @@ by hand from the download page.
 
 Tag is `v$MARKETING_VERSION`. It refuses to overwrite an existing release, and
 refuses to start without the bucket credentials unless `UPLOAD=0`. It builds
-the DMG and runs `generate_appcast` with the GitHub asset URL as the download
+the DMG with dmgbuild (the window is `scripts/dmg/settings.py`, behind it the
+picture `scripts/dmg/draw-background.swift` draws; run that with `swift` to
+redraw it), checks the app inside is still signed, stapled, and taken by
+Gatekeeper, and runs `generate_appcast` with the GitHub asset URL as the download
 prefix, then `gh release create … <dmg>`, then PUTs the appcast to
 the bucket as `frost/appcast.xml` (curl signs the request with SigV4) and reads
 it back through `updates.abdeen.industries`, reporting success only once the

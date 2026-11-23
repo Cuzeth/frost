@@ -251,6 +251,9 @@ data types, and UserDefaults access for Frost's own settings.
 - `frost/FrostAppIntents.swift`: the Lock Input App Intent and App Shortcut.
 - `scripts/publish-release.sh`: end-to-end release — DMG + signed appcast,
   GitHub Release upload, appcast publish to the update host, Homebrew cask.
+- `scripts/dmg/`: the DMG's window for dmgbuild (`settings.py`) and the
+  picture behind it (`draw-background.swift` draws `background.png` and
+  `background@2x.png`).
 
 ## Signing & secrets
 

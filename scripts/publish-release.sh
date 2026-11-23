@@ -42,9 +42,12 @@
 #                               Pushed to only when the appcast is uploaded.
 #   SPARKLE_BIN                 Dir containing generate_appcast (auto-discovered
 #                               otherwise).
+#   DMGBUILD                    dmgbuild, which makes the DMG
+#                               (default: ~/.venvs/tools/bin/dmgbuild).
 #
 # Prereqs: gh (authenticated), Sparkle's tools (found in Xcode's DerivedData),
-# and curl 7.76 or later for --aws-sigv4 and --fail-with-body (macOS ships one).
+# dmgbuild, and curl 7.76 or later for --aws-sigv4 and --fail-with-body (macOS
+# ships one).
 
 set -euo pipefail
 
@@ -53,11 +56,17 @@ REPO_SLUG="${REPO_SLUG:-abdeen-labs/frost}"
 EXPORTS_DIR="$HOME/Developer/exports"
 APP_PATH="$EXPORTS_DIR/Frost.app"
 TAP_REMOTE="${TAP_REMOTE:-git@github.com:abdeen-labs/homebrew-tap.git}"
+DMGBUILD="${DMGBUILD:-$HOME/.venvs/tools/bin/dmgbuild}"
 DIST_DIR="$REPO_ROOT/dist"
 
 if [ ! -d "$APP_PATH" ]; then
   echo "error: no Frost.app in $EXPORTS_DIR. Export a Developer ID-signed," >&2
   echo "notarized, stapled app there from Xcode first." >&2
+  exit 1
+fi
+if [ ! -x "$DMGBUILD" ]; then
+  echo "error: no dmgbuild at $DMGBUILD, which makes the DMG. Install it with" >&2
+  echo "~/.venvs/tools/bin/python -m pip install dmgbuild, or set DMGBUILD." >&2
   exit 1
 fi
 
@@ -231,21 +240,33 @@ fi
 # --- 1. DMG + signed appcast pointing at the GitHub asset -------------------
 echo "Packaging Frost $VERSION (build $BUILD_VERSION)"
 mkdir -p "$DIST_DIR"
-STAGING="$WORK_DIR/staging"
 APPCAST_INPUT="$WORK_DIR/appcast-input"
-mkdir "$STAGING" "$APPCAST_INPUT"
+MOUNT="$WORK_DIR/mount"
+mkdir "$APPCAST_INPUT" "$MOUNT"
 
-cp -R "$APP_PATH" "$STAGING/"
-ln -s /Applications "$STAGING/Applications"
-
+# The app and a link to Applications, in the window scripts/dmg lays out
+# (settings.py, with the background from draw-background.swift).
 rm -f "$DMG"
-hdiutil create \
-  -volname "Frost $VERSION" \
-  -srcfolder "$STAGING" \
-  -fs HFS+ \
-  -format UDZO \
-  -ov \
-  "$DMG"
+if ! "$DMGBUILD" -s "$REPO_ROOT/scripts/dmg/settings.py" -D app="$APP_PATH" \
+  -D background="$REPO_ROOT/scripts/dmg/background.png" Frost "$DMG"; then
+  rm -f "$DMG"
+  echo "error: dmgbuild couldn't make the DMG." >&2
+  exit 1
+fi
+# People run the copy in the DMG: it must still be signed, stapled, and taken
+# by Gatekeeper.
+hdiutil attach -quiet -readonly -nobrowse -mountpoint "$MOUNT" "$DMG"
+DMG_OK=1
+codesign --verify --deep --strict "$MOUNT/Frost.app" 2>/dev/null &&
+  xcrun stapler validate -q "$MOUNT/Frost.app" &&
+  spctl --assess --type exec "$MOUNT/Frost.app" 2>/dev/null || DMG_OK=0
+hdiutil detach -quiet "$MOUNT"
+if [ "$DMG_OK" != "1" ]; then
+  rm -f "$DMG"
+  echo "error: the app in the new DMG isn't signed, stapled, and accepted by" >&2
+  echo "Gatekeeper like the exported Frost.app." >&2
+  exit 1
+fi
 echo "Built DMG: $DMG"
 
 # generate_appcast signs every archive it sees, so feed it a clean staging dir
