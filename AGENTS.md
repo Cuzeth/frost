@@ -304,14 +304,14 @@ from an already signed, notarized, and stapled `Frost.app` exported to
 
 1. Builds `dist/Frost-<version>.dmg` and the EdDSA-signed `dist/appcast.xml`.
 2. Creates the GitHub Release `v<version>` and uploads the DMG there.
-3. Uploads the appcast to the update bucket as `frost/appcast.xml`, then reads
-   it back through `https://updates.abdeen.industries/frost/appcast.xml`, which
-   redirects to that object. This needs the `UPDATES_*` bucket credentials
-   unless `UPLOAD=0`.
+3. Uploads the appcast to the update host's bucket as `frost/appcast.xml` with
+   `wrangler r2 object put`, then reads it back through
+   `https://updates.abdeen.industries/frost/appcast.xml`, which serves that
+   object. This needs wrangler signed in to the bucket's account unless
+   `UPLOAD=0`.
 
 The DMG lives on GitHub Releases; only the appcast lives on the update
-host. The appcast's enclosure URL points at the GitHub asset and must stay
-absolute, because Sparkle would resolve a relative one against the bucket.
+host. The appcast's enclosure URL is the full URL of the GitHub asset.
 
 Release notes for both the GitHub release and the in-app Sparkle update dialog
 come from the matching [`CHANGELOG.md`](CHANGELOG.md) section (extracted by

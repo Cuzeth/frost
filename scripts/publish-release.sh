@@ -10,17 +10,16 @@
 #   1. Build the DMG and EdDSA-sign the Sparkle appcast (private key read from
 #      your login Keychain — it never leaves this machine).
 #   2. Create the GitHub Release for tag v<version> and upload the DMG.
-#   3. Publish the signed appcast by uploading it to the update bucket, then
-#      read it back through the public feed URL.
+#   3. Publish the signed appcast by uploading it to the update host's bucket,
+#      then read it back through the public feed URL.
 #   4. Set the Homebrew cask (Casks/frost.rb in abdeen-labs/homebrew-tap) to
 #      this version and the DMG's SHA-256, and push the tap.
 #
 # Hosting model: the DMG lives on GitHub Releases (the appcast's <enclosure url>
-# points back at that asset). The appcast is the object frost/appcast.xml in a
-# private S3-compatible bucket. The SUFeedURL,
-# https://updates.abdeen.industries/frost/appcast.xml, is a small service that
-# answers with a short-lived redirect to that object, so publishing is a single
-# PUT and nothing redeploys per release. Builds 2.2.1–2.2.2 poll
+# points back at that asset). The appcast is the object frost/appcast.xml in the
+# update host's R2 bucket, releases, which the host serves as the SUFeedURL,
+# https://updates.abdeen.industries/frost/appcast.xml, so publishing is a single
+# upload and nothing redeploys per release. Builds 2.2.1–2.2.2 poll
 # abdeen.dev/frost/appcast.xml, which permanently redirects here; builds up to
 # 2.2 polled the retired updates.abdeen.dev alias and no longer see updates
 # (see RELEASING.md). The download PAGE lives in the
@@ -30,13 +29,7 @@
 #   scripts/publish-release.sh                 # build, release, upload
 #   UPLOAD=0 scripts/publish-release.sh        # build + release, leave appcast in dist/
 #
-# Environment (values from the bucket's Credentials tab; the first three are
-# required unless UPLOAD=0):
-#   UPDATES_BUCKET              Bucket name.
-#   UPDATES_ACCESS_KEY_ID       Access key id with write access to the bucket.
-#   UPDATES_SECRET_ACCESS_KEY   Its secret access key.
-#   UPDATES_ENDPOINT            Endpoint (default: https://t3.storageapi.dev).
-#   UPDATES_REGION              SigV4 signing region (default: auto).
+# Environment:
 #   TAP_REMOTE                  The Homebrew tap holding Casks/frost.rb
 #                               (default: git@github.com:abdeen-labs/homebrew-tap.git).
 #                               Pushed to only when the appcast is uploaded.
@@ -45,9 +38,10 @@
 #   DMGBUILD                    dmgbuild, which makes the DMG
 #                               (default: ~/.venvs/tools/bin/dmgbuild).
 #
-# Prereqs: gh (authenticated), Sparkle's tools (found in Xcode's DerivedData),
-# dmgbuild, and curl 7.76 or later for --aws-sigv4 and --fail-with-body (macOS
-# ships one).
+# Prereqs: gh (authenticated); Node.js, whose npx runs wrangler at the pinned
+# version below, signed in with `npx wrangler@4.162.0 login` to the account that
+# holds the bucket, unless UPLOAD=0; Sparkle's tools (found in Xcode's
+# DerivedData); and dmgbuild.
 
 set -euo pipefail
 
@@ -58,6 +52,14 @@ APP_PATH="$EXPORTS_DIR/Frost.app"
 TAP_REMOTE="${TAP_REMOTE:-git@github.com:abdeen-labs/homebrew-tap.git}"
 DMGBUILD="${DMGBUILD:-$HOME/.venvs/tools/bin/dmgbuild}"
 DIST_DIR="$REPO_ROOT/dist"
+# The update host's bucket. An object's key is its path on the host.
+BUCKET="releases"
+# wrangler, Cloudflare's CLI, from npm at the version the update host pins.
+# npx fetches it on first use and runs it on Node.js; nothing is installed
+# globally.
+WRANGLER_VERSION="4.162.0"
+CLOUDFLARE_ACCOUNT="5066c7b87b14cacd85077043db05ef6e"  # the Cloudflare account that holds the bucket
+wrangler() { CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT" npx --yes "wrangler@$WRANGLER_VERSION" "$@"; }
 
 if [ ! -d "$APP_PATH" ]; then
   echo "error: no Frost.app in $EXPORTS_DIR. Export a Developer ID-signed," >&2
@@ -141,20 +143,20 @@ if [ "$PROJECT_VERSION" != "$VERSION" ]; then
   exit 1
 fi
 
-# --- Upload credentials -----------------------------------------------------
-# Checked before anything is built or released: a credential found missing only
-# at step 3 would leave a published GitHub release whose appcast never went out,
-# so no installed copy would ever be offered it.
+# --- Upload access ----------------------------------------------------------
+# Checked before anything is built or released: a sign-in found missing only at
+# step 3 would leave a published GitHub release whose appcast never went out, so
+# no installed copy would ever be offered it. wrangler uploads under your
+# Cloudflare login; there is no key pair to keep.
 if [ "${UPLOAD:-1}" = "1" ]; then
-  MISSING=""
-  for var in UPDATES_BUCKET UPDATES_ACCESS_KEY_ID UPDATES_SECRET_ACCESS_KEY; do
-    if [ -z "${!var:-}" ]; then
-      MISSING="$MISSING $var"
-    fi
-  done
-  if [ -n "$MISSING" ]; then
-    echo "error: not set:$MISSING" >&2
-    echo "Export the bucket credentials (see RELEASING.md), or run with UPLOAD=0" >&2
+  if ! command -v npx >/dev/null; then
+    echo "error: the upload runs wrangler with npx, which comes with Node.js. Run with" >&2
+    echo "UPLOAD=0 to build and release without uploading the appcast." >&2
+    exit 1
+  fi
+  if ! wrangler r2 bucket info "$BUCKET" >/dev/null; then
+    echo "error: wrangler can't reach the $BUCKET bucket (its error is above)." >&2
+    echo "Sign in with npx wrangler@$WRANGLER_VERSION login (see RELEASING.md), or run with UPLOAD=0" >&2
     echo "to build and release without uploading the appcast." >&2
     exit 1
   fi
@@ -361,35 +363,22 @@ else
 fi
 
 # --- 3. Publish the appcast to the update host ------------------------------
-# The appcast is one object in a private S3-compatible bucket. The update host
-# answers GET /frost/appcast.xml with a short-lived redirect to the object of
-# the same key, so publishing is a single PUT: nothing to commit, nothing to
-# redeploy. The bucket is addressed virtual-hosted style, the bucket name as a
-# subdomain of the endpoint.
+# The appcast is one object in the update host's bucket, and the host serves
+# GET /frost/appcast.xml from the object of the same key, so publishing is a
+# single upload: nothing to commit, nothing to redeploy.
 APPCAST_KEY="frost/appcast.xml"
 FEED_URL="https://updates.abdeen.industries/$APPCAST_KEY"
 if [ "${UPLOAD:-1}" = "1" ]; then
-  ENDPOINT_HOST="${UPDATES_ENDPOINT:-https://t3.storageapi.dev}"
-  ENDPOINT_HOST="${ENDPOINT_HOST#https://}"
-  ENDPOINT_HOST="${ENDPOINT_HOST%%/*}"
-  OBJECT_URL="https://$UPDATES_BUCKET.$ENDPOINT_HOST/$APPCAST_KEY"
-  echo "Uploading the appcast to $OBJECT_URL..."
-  # curl signs the PUT itself (SigV4). The key pair goes in as a config on
-  # stdin rather than --user, so the secret never shows up in `ps`. no-cache
-  # makes clients revalidate rather than reuse a stale appcast.
-  if ! printf 'user = "%s:%s"\n' "$UPDATES_ACCESS_KEY_ID" "$UPDATES_SECRET_ACCESS_KEY" |
-    curl --config - --fail-with-body --silent --show-error \
-      --aws-sigv4 "aws:amz:${UPDATES_REGION:-auto}:s3" \
-      --header "Content-Type: application/xml" \
-      --header "Cache-Control: no-cache" \
-      --upload-file "$APPCAST" \
-      "$OBJECT_URL"; then
-    echo "error: uploading the appcast failed (curl's error is above)." >&2
+  echo "Uploading the appcast to $BUCKET/$APPCAST_KEY..."
+  # no-cache makes clients revalidate rather than reuse a stale appcast.
+  if ! wrangler r2 object put "$BUCKET/$APPCAST_KEY" --remote --file "$APPCAST" \
+    --content-type application/xml --cache-control no-cache >/dev/null; then
+    echo "error: uploading the appcast failed (wrangler's error is above)." >&2
     echo "The GitHub release exists; re-run only the upload (see RELEASING.md)." >&2
     exit 1
   fi
-  # Read it back through the public feed URL (redirect + bucket), so the script
-  # only reports success once installed copies can see this appcast.
+  # Read it back through the public feed URL, so the script only reports
+  # success once installed copies can see this appcast.
   if ! curl --fail --silent --show-error --location "$FEED_URL" | cmp -s - "$APPCAST"; then
     echo "error: $FEED_URL does not serve the appcast just uploaded." >&2
     echo "The GitHub release exists; re-run only the upload (see RELEASING.md)." >&2

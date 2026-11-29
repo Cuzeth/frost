@@ -13,17 +13,15 @@ Two independent trust layers ship a release. Don't conflate them:
 | Artifact | Host |
 |---|---|
 | `Frost-x.y.z.dmg` (notarized) | GitHub Releases (`github.com/abdeen-labs/frost`) |
-| `appcast.xml` (EdDSA-signed) | Object `frost/appcast.xml` in a private S3-compatible bucket, served at `updates.abdeen.industries/frost/appcast.xml` |
+| `appcast.xml` (EdDSA-signed) | Object `frost/appcast.xml` in the update host's Cloudflare R2 bucket `releases`, served at `updates.abdeen.industries/frost/appcast.xml` |
 | Download page | `abdeen.dev/frost` — in the abdeen.dev repo (`src/app/frost`), reads the latest release from GitHub at load time |
 | Homebrew cask | `Casks/frost.rb` in `github.com/abdeen-labs/homebrew-tap` (`brew install --cask abdeen-labs/tap/frost`); pins the version and the GitHub DMG's SHA-256 |
 
-The update host is a small service that answers every `GET /<app>/<file>` with a
-short-lived redirect to the bucket object `<app>/<file>`. Publishing is one
-upload of `frost/appcast.xml`; the service never redeploys per release. The
-appcast's `<enclosure url>` points back at the GitHub DMG — the DMG is never
-uploaded to the bucket. Enclosure URLs must stay absolute: Sparkle resolves a
-relative one against the redirected bucket URL, which would break it. The
-download page doesn't change per release.
+The update host answers every `GET /<app>/<file>` with the bucket object
+`<app>/<file>` itself. Publishing is one upload of `frost/appcast.xml`; the host
+never redeploys per release. The appcast's `<enclosure url>` is the full URL of
+the GitHub DMG — the DMG is never uploaded to the bucket. The download page
+doesn't change per release.
 
 2.2.1 and 2.2.2 shipped with `SUFeedURL` pointing at
 `abdeen.dev/frost/appcast.xml`, which permanently redirects to the update host,
@@ -43,21 +41,15 @@ by hand from the download page.
    updates for every installed copy. (`publish-release.sh` also enforces this match
    automatically before signing, along with `stapler validate` and a
    Gatekeeper `spctl` assessment of the exported app.)
-4. **`gh auth login`**, and the bucket credentials in the environment you
-   release from. Copy the five values from the bucket's Credentials tab:
-   ```sh
-   export UPDATES_BUCKET=…             # BUCKET
-   export UPDATES_ACCESS_KEY_ID=…      # ACCESS_KEY_ID
-   export UPDATES_SECRET_ACCESS_KEY=…  # SECRET_ACCESS_KEY
-   export UPDATES_ENDPOINT=…           # ENDPOINT
-   export UPDATES_REGION=…             # REGION
-   ```
-   `publish-release.sh` falls back to `https://t3.storageapi.dev` and `auto` for the last
-   two, but the manual upload below uses all five.
-   No other checkout is needed; the release script uploads the appcast itself.
+4. **`gh auth login`**, and **wrangler**, Cloudflare's CLI, signed in to the
+   account that holds the `releases` bucket: `npx wrangler@4.162.0 login`. The
+   script runs that pinned version with npx, on Node.js, and the upload runs
+   under that sign-in, so nothing is installed globally and there is no key pair
+   to keep. No other checkout is needed; the release script uploads the
+   appcast itself.
 5. **Appcast route**: `updates.abdeen.industries/frost/appcast.xml` (`SUFeedURL`)
-   redirects to the bucket object `frost/appcast.xml`. The key is the URL path,
-   so there is nothing to configure per app. The upload sets
+   serves the bucket object `frost/appcast.xml`. The key is the URL path, so
+   there is nothing to configure per app. The upload sets
    `Content-Type: application/xml` and `Cache-Control: no-cache`, so clients
    revalidate instead of reusing a stale appcast.
 6. **Download page**: the `abdeen.dev/frost` route (`src/app/frost`). It reads the
@@ -85,30 +77,24 @@ by hand from the download page.
 4. **Archive → Distribute → Developer ID** in Xcode: sign, notarize, staple,
    export `Frost.app` to `~/Developer/exports`.
 5. **Run the release script** (builds the DMG, signs the appcast, creates the
-   GitHub release, and uploads the appcast to the update host), with the
-   `UPDATES_*` variables from setup step 4 exported:
+   GitHub release, and uploads the appcast to the update host), signed in to
+   wrangler as in setup step 4:
    ```sh
    scripts/publish-release.sh
    ```
-   It checks for the bucket credentials before building anything, so a missing
-   one never leaves a release half-cut. Add `UPLOAD=0` to build + create the
-   release but leave the signed appcast in `dist/appcast.xml` without uploading
-   it.
+   It checks that wrangler can reach the bucket before building anything, so a
+   missing sign-in never leaves a release half-cut. Add `UPLOAD=0` to build +
+   create the release but leave the signed appcast in `dist/appcast.xml` without
+   uploading it.
 
    The script is not resumable: if it fails after `gh release create`, re-run
    only the upload, then confirm the feed serves the new appcast:
    ```sh
-   printf 'user = "%s:%s"\n' "$UPDATES_ACCESS_KEY_ID" "$UPDATES_SECRET_ACCESS_KEY" |
-     curl --config - --fail-with-body --silent --show-error \
-       --aws-sigv4 "aws:amz:$UPDATES_REGION:s3" \
-       --header "Content-Type: application/xml" \
-       --header "Cache-Control: no-cache" \
-       --upload-file dist/appcast.xml \
-       "https://$UPDATES_BUCKET.${UPDATES_ENDPOINT#https://}/frost/appcast.xml"
-   curl -sSL https://updates.abdeen.industries/frost/appcast.xml
+   CLOUDFLARE_ACCOUNT_ID=5066c7b87b14cacd85077043db05ef6e \
+     npx wrangler@4.162.0 r2 object put releases/frost/appcast.xml --remote \
+     --file dist/appcast.xml --content-type application/xml --cache-control no-cache
+   curl -fsSL https://updates.abdeen.industries/frost/appcast.xml | cmp - dist/appcast.xml
    ```
-   The key pair goes to curl on stdin rather than as `--user`, so the secret
-   stays out of `ps`.
 6. **Verify**: open the GitHub release, confirm the `.dmg` downloads and opens
    without a Gatekeeper warning, then confirm an older build sees the update via
    *Check for Updates…* — and that the update dialog now shows the release notes
@@ -117,13 +103,13 @@ by hand from the download page.
 ## What `publish-release.sh` does
 
 Tag is `v$MARKETING_VERSION`. It refuses to overwrite an existing release, and
-refuses to start without the bucket credentials unless `UPLOAD=0`. It builds
+refuses to start until wrangler can reach the bucket unless `UPLOAD=0`. It builds
 the DMG with dmgbuild (the window is `scripts/dmg/settings.py`, behind it the
 picture `scripts/dmg/draw-background.swift` draws; run that with `swift` to
 redraw it), checks the app inside is still signed, stapled, and taken by
 Gatekeeper, and runs `generate_appcast` with the GitHub asset URL as the download
-prefix, then `gh release create … <dmg>`, then PUTs the appcast to
-the bucket as `frost/appcast.xml` (curl signs the request with SigV4) and reads
+prefix, then `gh release create … <dmg>`, then uploads the appcast to
+the bucket as `frost/appcast.xml` (`wrangler r2 object put`) and reads
 it back through `updates.abdeen.industries`, reporting success only once the
 public feed serves exactly that file. Last, it sets `version` and `sha256` in
 the tap's `Casks/frost.rb` and pushes the tap; with `UPLOAD=0` the cask is left
