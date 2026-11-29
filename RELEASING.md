@@ -42,9 +42,8 @@ by hand from the download page.
    automatically before signing, along with `stapler validate` and a
    Gatekeeper `spctl` assessment of the exported app.)
 4. **`gh auth login`**, and **wrangler**, Cloudflare's CLI, signed in to the
-   account that holds the `releases` bucket: `npx wrangler@4.162.0 login`. The
-   script runs that pinned version with npx, on Node.js, and the upload runs
-   under that sign-in, so nothing is installed globally and there is no key pair
+   account that holds the `releases` bucket: `brew install wrangler`, then
+   `wrangler login`. The upload runs under that sign-in, so there is no key pair
    to keep. No other checkout is needed; the release script uploads the
    appcast itself.
 5. **Appcast route**: `updates.abdeen.industries/frost/appcast.xml` (`SUFeedURL`)
@@ -91,7 +90,7 @@ by hand from the download page.
    only the upload, then confirm the feed serves the new appcast:
    ```sh
    CLOUDFLARE_ACCOUNT_ID=5066c7b87b14cacd85077043db05ef6e \
-     npx wrangler@4.162.0 r2 object put releases/frost/appcast.xml --remote \
+     wrangler r2 object put releases/frost/appcast.xml --remote \
      --file dist/appcast.xml --content-type application/xml --cache-control no-cache
    curl -fsSL https://updates.abdeen.industries/frost/appcast.xml | cmp - dist/appcast.xml
    ```

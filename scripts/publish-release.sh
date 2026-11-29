@@ -38,10 +38,9 @@
 #   DMGBUILD                    dmgbuild, which makes the DMG
 #                               (default: ~/.venvs/tools/bin/dmgbuild).
 #
-# Prereqs: gh (authenticated); Node.js, whose npx runs wrangler at the pinned
-# version below, signed in with `npx wrangler@4.162.0 login` to the account that
-# holds the bucket, unless UPLOAD=0; Sparkle's tools (found in Xcode's
-# DerivedData); and dmgbuild.
+# Prereqs: gh (authenticated); wrangler (brew install wrangler), signed in with
+# `wrangler login` to the account that holds the bucket, unless UPLOAD=0;
+# Sparkle's tools (found in Xcode's DerivedData); and dmgbuild.
 
 set -euo pipefail
 
@@ -54,12 +53,10 @@ DMGBUILD="${DMGBUILD:-$HOME/.venvs/tools/bin/dmgbuild}"
 DIST_DIR="$REPO_ROOT/dist"
 # The update host's bucket. An object's key is its path on the host.
 BUCKET="releases"
-# wrangler, Cloudflare's CLI, from npm at the version the update host pins.
-# npx fetches it on first use and runs it on Node.js; nothing is installed
-# globally.
-WRANGLER_VERSION="4.162.0"
-CLOUDFLARE_ACCOUNT="5066c7b87b14cacd85077043db05ef6e"  # the Cloudflare account that holds the bucket
-wrangler() { CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT" npx --yes "wrangler@$WRANGLER_VERSION" "$@"; }
+# wrangler, Cloudflare's CLI, from Homebrew (brew install wrangler), pointed
+# at the Cloudflare account that holds the bucket.
+CLOUDFLARE_ACCOUNT="5066c7b87b14cacd85077043db05ef6e"
+wrangler() { CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT" command wrangler "$@"; }
 
 if [ ! -d "$APP_PATH" ]; then
   echo "error: no Frost.app in $EXPORTS_DIR. Export a Developer ID-signed," >&2
@@ -149,14 +146,14 @@ fi
 # no installed copy would ever be offered it. wrangler uploads under your
 # Cloudflare login; there is no key pair to keep.
 if [ "${UPLOAD:-1}" = "1" ]; then
-  if ! command -v npx >/dev/null; then
-    echo "error: the upload runs wrangler with npx, which comes with Node.js. Run with" >&2
+  if ! type -P wrangler >/dev/null; then
+    echo "error: the upload needs wrangler (brew install wrangler). Run with" >&2
     echo "UPLOAD=0 to build and release without uploading the appcast." >&2
     exit 1
   fi
   if ! wrangler r2 bucket info "$BUCKET" >/dev/null; then
     echo "error: wrangler can't reach the $BUCKET bucket (its error is above)." >&2
-    echo "Sign in with npx wrangler@$WRANGLER_VERSION login (see RELEASING.md), or run with UPLOAD=0" >&2
+    echo "Sign in with wrangler login (see RELEASING.md), or run with UPLOAD=0" >&2
     echo "to build and release without uploading the appcast." >&2
     exit 1
   fi
