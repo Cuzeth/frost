@@ -22,8 +22,8 @@
 # upload and nothing redeploys per release. Builds 2.2.1–2.2.2 poll
 # abdeen.dev/frost/appcast.xml, which permanently redirects here; builds up to
 # 2.2 polled the retired updates.abdeen.dev alias and no longer see updates
-# (see RELEASING.md). The download PAGE lives in the
-# abdeen.dev site, reads GitHub at load time, and is not touched here.
+# (see RELEASING.md). The site, frost.abdeen.dev, reads the appcast and links
+# the newest DMG itself, so it is not touched here.
 #
 # Usage:
 #   scripts/publish-release.sh                 # build, release, upload

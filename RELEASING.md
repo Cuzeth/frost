@@ -14,21 +14,21 @@ Two independent trust layers ship a release. Don't conflate them:
 |---|---|
 | `Frost-x.y.z.dmg` (notarized) | GitHub Releases (`github.com/abdeen-labs/frost`) |
 | `appcast.xml` (EdDSA-signed) | Object `frost/appcast.xml` in the update host's Cloudflare R2 bucket `releases`, served at `updates.abdeen.industries/frost/appcast.xml` |
-| Download page | `abdeen.dev/frost` — in the abdeen.dev repo (`src/app/frost`), reads the latest release from GitHub at load time |
+| Site and download link | `frost.abdeen.dev` — the `github.com/abdeen-labs/frost.abdeen.dev` repo. Its Worker reads the appcast every 10 minutes, fills the newest release into the page, and redirects `frost.abdeen.dev/download` to that release's DMG |
 | Homebrew cask | `Casks/frost.rb` in `github.com/abdeen-labs/homebrew-tap` (`brew install --cask abdeen-labs/tap/frost`); pins the version and the GitHub DMG's SHA-256 |
 
 The update host answers every `GET /<app>/<file>` with the bucket object
 `<app>/<file>` itself. Publishing is one upload of `frost/appcast.xml`; the host
 never redeploys per release. The appcast's `<enclosure url>` is the full URL of
-the GitHub DMG — the DMG is never uploaded to the bucket. The download page
-doesn't change per release.
+the GitHub DMG — the DMG is never uploaded to the bucket. The site picks the
+release up from the appcast, so nothing on it changes per release.
 
 2.2.1 and 2.2.2 shipped with `SUFeedURL` pointing at
 `abdeen.dev/frost/appcast.xml`, which permanently redirects to the update host,
 so they keep receiving updates. Builds up to 2.2 shipped with `SUFeedURL`
 pointing at `updates.abdeen.dev/frost/appcast.xml`. That alias is retired, so
 anything still on 2.2 or older no longer sees updates and has to be reinstalled
-by hand from the download page.
+by hand from `frost.abdeen.dev`.
 
 ## One-time setup
 
@@ -51,9 +51,11 @@ by hand from the download page.
    there is nothing to configure per app. The upload sets
    `Content-Type: application/xml` and `Cache-Control: no-cache`, so clients
    revalidate instead of reusing a stale appcast.
-6. **Download page**: the `abdeen.dev/frost` route (`src/app/frost`). It reads the
-   latest release from GitHub, so it doesn't need redeploying per version — it
-   ships with the abdeen.dev site.
+6. **Site**: `frost.abdeen.dev`, deployed from the `frost.abdeen.dev` repo. It
+   reads the appcast, so it doesn't need redeploying per version. It links only
+   to DMGs under `github.com/abdeen-labs/frost/releases/download/`, which is
+   where the release script puts them. `abdeen.dev/frost` permanently redirects
+   to it.
 7. **Push access to the tap** over SSH:
    `git@github.com:abdeen-labs/homebrew-tap.git`.
 8. **dmgbuild**, which makes the DMG, at `~/.venvs/tools/bin/dmgbuild`
